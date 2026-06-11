@@ -1,2 +1,14 @@
 export * from "./generated/api";
-export * from "./generated/types";
+export type {
+  CookiesStatusResponse,
+  ErrorResponse,
+  HealthStatus,
+  JobStatusResponse,
+  JobStatusResponseStatus,
+  ProcessVideoRequest,
+  ProcessVideoRequestTranslationEngine,
+  SaveCookiesRequest,
+  SuccessResponse,
+  TtsModelsResponse,
+  TtsVoice,
+} from './generated/types';
