@@ -262,9 +262,12 @@ async def handle_translate(request: web.Request) -> web.Response:
             "13. For technical, gaming, business, and cultural content: use the most natural Arabic equivalent.\n"
             "14. Convert numbers and symbols into readable Arabic forms.\n"
             "15. Keep the translation compact and subtitle-friendly — no robotic, overly literal, or awkward Arabic.\n\n"
+            "CRITICAL LENGTH CONSTRAINT: This is a 60-second video segment. Your Arabic output MUST be under 130 words total. "
+            "This is strict — count your words. Use short subtitle-style sentences. "
+            "If the source text is long, condense and prioritize the most important dialogue. Cut filler and repetition aggressively.\n\n"
             f"{context_block}"
             f"INPUT TEXT:\n{text}\n\n"
-            "OUTPUT (```text block only):"
+            "OUTPUT (```text block only, under 130 words):"
         )
 
         raw = await generate_with_retry(prompt)

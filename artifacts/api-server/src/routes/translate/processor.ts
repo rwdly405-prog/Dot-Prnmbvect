@@ -300,11 +300,30 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
 
     updateJob(jobId, { progress: "⚙️ ضبط سرعة الصوت الذكية..." });
 
-    // ── Step 6: Apply atempo via ffmpeg ────────────────────────────────────
+    // ── Step 6: Safety trim + apply atempo via ffmpeg ─────────────────────
+    // If TTS is too long even after speed cap, trim at the max natural duration
+    // that would fit inside SEGMENT_STRIDE after MAX_ATEMPO compression.
+    // This prevents the video from needing to slow below 0.9x.
+    const MAX_NATURAL = SEGMENT_STRIDE * MAX_ATEMPO; // 59 * 1.7 = 100.3s
+    let sourceForAtempo = naturalPath;
+    if (naturalDuration > MAX_NATURAL) {
+      logger.warn({ jobId, naturalDuration: naturalDuration.toFixed(2), MAX_NATURAL: MAX_NATURAL.toFixed(2) }, "TTS too long — trimming to max natural duration");
+      const trimmedPath = join(tmpDir, `${jobId}-trimmed.mp3`);
+      await execFileAsync("ffmpeg", [
+        "-i", naturalPath,
+        "-t", MAX_NATURAL.toFixed(2),
+        "-c", "copy",
+        "-y", trimmedPath,
+      ], { timeout: 30_000 });
+      if (existsSync(trimmedPath)) {
+        sourceForAtempo = trimmedPath;
+      }
+    }
+
     if (ttsSpeed > 1.02) {
-      await applyAtempo(naturalPath, audioOutputPath, ttsSpeed);
+      await applyAtempo(sourceForAtempo, audioOutputPath, ttsSpeed);
     } else {
-      await copyFile(naturalPath, audioOutputPath);
+      await copyFile(sourceForAtempo, audioOutputPath);
     }
 
     if (!existsSync(audioOutputPath)) {

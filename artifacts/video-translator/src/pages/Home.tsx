@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import YouTube from 'react-youtube';
-import { Play, Square, Youtube, Volume2, Loader2, Cookie, ChevronDown, ChevronUp, Trash2, Globe, ChevronLeft, ChevronRight, ShieldCheck, ShieldX, ShieldAlert, RotateCcw, Zap } from 'lucide-react';
+import { Play, Square, Youtube, Volume2, Loader2, Cookie, ChevronDown, ChevronUp, Trash2, Globe, ChevronLeft, ChevronRight, ShieldCheck, ShieldX, ShieldAlert, RotateCcw, Zap, Rewind, FastForward } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 import { useToast } from '@/hooks/use-toast';
@@ -365,9 +365,39 @@ export default function Home() {
 
     const drift = audioEl.currentTime - expectedAudioPos;
 
-    // Only correct forward drift (audio behind video) to avoid backward jumps
-    if (drift < -3.0) {
-      audioEl.currentTime = Math.min(expectedAudioPos, audioEl.duration - 0.3);
+    // Correct drift in both directions: audio behind OR ahead of video by >3s
+    if (Math.abs(drift) > 3.0) {
+      audioEl.currentTime = Math.min(Math.max(expectedAudioPos, 0), audioEl.duration - 0.3);
+    }
+  }, []);
+
+  // ── Seek video ± seconds and resync TTS audio ─────────────────────────
+  const seekBoth = useCallback((deltaSec: number) => {
+    if (!ytRef.current) return;
+    const currentVideoTime = ytRef.current.getCurrentTime() ?? 0;
+    const newVideoTime = Math.max(0, currentVideoTime + deltaSec);
+    ytRef.current.seekTo(newVideoTime, true);
+
+    const currentSeg = playingSegRef.current;
+    const newRawSeg = Math.floor(newVideoTime / SEGMENT_STRIDE) * SEGMENT_STRIDE;
+    const audioEl = getActiveAudio();
+
+    if (currentSeg >= 0 && newRawSeg === currentSeg && audioEl && !audioEl.ended && audioEl.duration > 0) {
+      // Same segment — seek audio proportionally to match new video position
+      const videoOffsetInSeg = Math.max(0, newVideoTime - currentSeg);
+      const newAudioPos = Math.min(
+        (videoOffsetInSeg / SEGMENT_STRIDE) * audioEl.duration,
+        audioEl.duration - 0.3
+      );
+      audioEl.currentTime = Math.max(newAudioPos, 0);
+    } else if (isRunningRef.current) {
+      // Different segment — reset so runLoop picks up the correct segment
+      audioEl?.pause();
+      getStandbyAudio()?.pause();
+      playingSegRef.current = -1;
+      finishedSegRef.current = -1;
+      standbyUrlRef.current = '';
+      standbyReadyRef.current = false;
     }
   }, []);
 
@@ -975,6 +1005,31 @@ export default function Home() {
                     {syncOffset === 0 ? '0.0s' : `${syncOffset > 0 ? '+' : ''}${syncOffset.toFixed(1)}s`}
                   </span>
                 </div>
+                {/* Row 1: Seek ±10s */}
+                <div className="grid grid-cols-2 gap-2 mb-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => seekBoth(-10)}
+                    className="border-slate-700 bg-slate-800/50 text-violet-300 hover:bg-slate-700 hover:text-violet-200 gap-1.5 text-xs h-8"
+                    title="رجوع 10 ثواني (فيديو + صوت)"
+                  >
+                    <Rewind className="w-3.5 h-3.5" />
+                    رجوع 10ث
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => seekBoth(+10)}
+                    className="border-slate-700 bg-slate-800/50 text-violet-300 hover:bg-slate-700 hover:text-violet-200 gap-1.5 text-xs h-8"
+                    title="تقديم 10 ثواني (فيديو + صوت)"
+                  >
+                    تقديم 10ث
+                    <FastForward className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+
+                {/* Row 2: Fine sync controls */}
                 <div className="grid grid-cols-4 gap-2">
                   {/* Reset */}
                   <Button
