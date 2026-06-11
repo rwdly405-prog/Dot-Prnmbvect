@@ -134,6 +134,8 @@ async function downloadAudioSegment(
 
   // Use Node.js for n-challenge solving (required by yt-dlp 2026+)
   const jsRuntimesArgs = ["--js-runtimes", `node:${nodeBinPath}`];
+  // EJS remote solver — required for PO token generation in 2026+
+  const remoteComponentsArgs = ["--remote-components", "ejs:github"];
 
   // Direct download: yt-dlp handles everything including n-challenge
   async function tryDownload(client: string, withCookies: boolean): Promise<void> {
@@ -149,10 +151,11 @@ async function downloadAudioSegment(
       "--no-check-certificates",
       "--no-warnings",
       ...jsRuntimesArgs,
+      ...remoteComponentsArgs,
       ...(withCookies ? cookiesArgs : []),
       "-o", outputPath,
       safeUrl,
-    ], { timeout: 120_000 });
+    ], { timeout: 180_000 });
   }
 
   let lastErr: Error | null = null;
