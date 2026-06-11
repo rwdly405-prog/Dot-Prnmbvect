@@ -652,9 +652,7 @@ export default function Home() {
         }
 
         const nextSeg1 = seg + SEGMENT_STRIDE;
-        const nextSeg2 = seg + SEGMENT_STRIDE * 2;
         if (nextSeg1 < dur && !kickCountRef.current.has(nextSeg1)) startSegJob(nextSeg1);
-        if (nextSeg2 < dur && !kickCountRef.current.has(nextSeg2)) startSegJob(nextSeg2);
 
         if (playingSegRef.current === seg) preloadNextIntoStandby(seg);
 
