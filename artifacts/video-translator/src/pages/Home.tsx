@@ -193,6 +193,7 @@ export default function Home() {
   const { url, setUrl, videoId, isValid } = useYoutubeUrl();
 
   const ytRef = useRef<any>(null);
+  const actualVideoRateRef = useRef(1.0); // rate YouTube actually applied (may differ from requested)
 
   // ── Dual audio elements for gapless playback ────────────────────────────
   const audioARef = useRef<HTMLAudioElement>(null);
@@ -324,6 +325,7 @@ export default function Home() {
   const applySyncRates = useCallback((audio: HTMLAudioElement) => {
     if (!audio.duration || audio.duration <= 0) return;
 
+    // Set audio to 1.0 initially; onPlaybackRateChange fires within ~50ms and adjusts it
     audio.playbackRate = 1.0;
 
     const rawRate = SEGMENT_STRIDE / audio.duration;
@@ -347,6 +349,16 @@ export default function Home() {
     }
   }, []);
 
+  // ── Apply correct audio.playbackRate to compensate for YouTube rate rounding ──
+  const applyAudioRateCompensation = useCallback((audioEl: HTMLAudioElement) => {
+    if (!audioEl.duration || audioEl.duration <= 0) return;
+    const rawRate = SEGMENT_STRIDE / audioEl.duration;
+    const actualVideoRate = actualVideoRateRef.current;
+    // If YouTube rounded 1.217 → 1.25, speed audio by same ratio so both finish together
+    const compensated = actualVideoRate / rawRate;
+    audioEl.playbackRate = Math.min(Math.max(compensated, 0.5), 4.0);
+  }, []);
+
   // ── Drift correction: periodic re-alignment with manual offset ───────────
   const syncAudioToVideo = useCallback(() => {
     const audioEl = getActiveAudio();
@@ -354,6 +366,14 @@ export default function Home() {
 
     const seg = playingSegRef.current;
     if (seg < 0 || !ytRef.current) return;
+
+    // Always enforce correct video rate (prevents YouTube from silently resetting it)
+    const rawRate = SEGMENT_STRIDE / audioEl.duration;
+    const videoRate = Math.min(Math.max(rawRate, 0.25), 2.0);
+    ytRef.current.setPlaybackRate(videoRate);
+
+    // Always enforce compensated audio rate
+    applyAudioRateCompensation(audioEl);
 
     if (Date.now() - segPlayStartMsRef.current < DRIFT_COOLDOWN_MS) return;
 
@@ -369,12 +389,8 @@ export default function Home() {
     // Correct drift in both directions: audio behind OR ahead of video by >1.5s
     if (Math.abs(drift) > 1.5) {
       audioEl.currentTime = Math.min(Math.max(expectedAudioPos, 0), audioEl.duration - 0.3);
-      // Re-assert video rate in case YouTube reset it
-      const rawRate = SEGMENT_STRIDE / audioEl.duration;
-      const videoRate = Math.min(Math.max(rawRate, 0.25), 2.0);
-      if (ytRef.current) ytRef.current.setPlaybackRate(videoRate);
     }
-  }, []);
+  }, [applyAudioRateCompensation]);
 
   // ── Seek video ± seconds and resync TTS audio ─────────────────────────
   const seekBoth = useCallback((deltaSec: number) => {
@@ -904,6 +920,17 @@ export default function Home() {
                       if (active && !active.paused) active.pause();
                     } else if (e.data === YT.PlayerState.PLAYING) {
                       if (active?.src && active.paused && !active.ended) active.play().catch(() => {});
+                    }
+                  }}
+                  onPlaybackRateChange={(e: any) => {
+                    const actualRate = e.data as number;
+                    actualVideoRateRef.current = actualRate;
+                    // Immediately compensate audio rate for YouTube's rounding
+                    const audioEl = getActiveAudio();
+                    if (audioEl && !audioEl.paused && !audioEl.ended && audioEl.duration > 0) {
+                      const rawRate = SEGMENT_STRIDE / audioEl.duration;
+                      const compensated = actualRate / rawRate;
+                      audioEl.playbackRate = Math.min(Math.max(compensated, 0.5), 4.0);
                     }
                   }}
                   opts={{ width: '100%', height: '100%', playerVars: { autoplay: 0, controls: 1, rel: 0 } }}
