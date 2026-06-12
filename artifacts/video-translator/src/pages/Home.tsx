@@ -34,6 +34,7 @@ interface SegJob {
   audioUrl: string | null;
   suggestedRate: number;
   videoSlowdown: number;
+  speechDuration: number; // actual speech duration from Whisper (seconds)
   progress: string;
   translation?: string;
 }
@@ -194,6 +195,7 @@ export default function Home() {
 
   const ytRef = useRef<any>(null);
   const actualVideoRateRef = useRef(1.0); // rate YouTube actually applied (may differ from requested)
+  const currentSpeechDurRef = useRef(SEGMENT_STRIDE); // actual speech duration of playing segment
 
   // ── Dual audio elements for gapless playback ────────────────────────────
   const audioARef = useRef<HTMLAudioElement>(null);
@@ -283,6 +285,7 @@ export default function Home() {
           jobId, status: status.status, audioUrl: status.audioUrl,
           suggestedRate: status.suggestedRate ?? 1.0,
           videoSlowdown: status.videoSlowdown ?? 1.0,
+          speechDuration: status.speechDuration ?? SEGMENT_STRIDE,
           progress: status.progress, translation: status.translation,
         });
         syncJobs();
@@ -308,7 +311,7 @@ export default function Home() {
     if (count >= MAX_RETRIES + 1) return;
     kickCountRef.current.set(seg, count + 1);
     lastRetryRef.current.set(seg, Date.now());
-    jobsRef.current.set(seg, { jobId: '', status: 'processing', audioUrl: null, suggestedRate: 1.0, videoSlowdown: 1.0, progress: '⏳ جاري التحضير...' });
+    jobsRef.current.set(seg, { jobId: '', status: 'processing', audioUrl: null, suggestedRate: 1.0, videoSlowdown: 1.0, speechDuration: SEGMENT_STRIDE, progress: '⏳ جاري التحضير...' });
     syncJobs();
     try {
       const jobId = await postProcess(url, seg, selectedVoice, selectedEngine);
@@ -316,7 +319,7 @@ export default function Home() {
       if (entry) { entry.jobId = jobId; jobsRef.current.set(seg, entry); }
       pollJob(seg, jobId);
     } catch {
-      jobsRef.current.set(seg, { jobId: '', status: 'failed', audioUrl: null, suggestedRate: 1.0, videoSlowdown: 1.0, progress: '❌ فشل الاتصال بالخادم' });
+      jobsRef.current.set(seg, { jobId: '', status: 'failed', audioUrl: null, suggestedRate: 1.0, videoSlowdown: 1.0, speechDuration: SEGMENT_STRIDE, progress: '❌ فشل الاتصال بالخادم' });
       syncJobs();
     }
   }, [url, selectedVoice, selectedEngine, pollJob, syncJobs]);
@@ -328,7 +331,11 @@ export default function Home() {
     // Set audio to 1.0 initially; onPlaybackRateChange fires within ~50ms and adjusts it
     audio.playbackRate = 1.0;
 
-    const rawRate = SEGMENT_STRIDE / audio.duration;
+    // rawRate = speechDuration / audio.duration
+    //   = 1.0 when requiredSpeed ≤ 1.7 (no video adjustment needed)
+    //   < 1.0 when translation is too long (video slows proportionally)
+    const speechDur = currentSpeechDurRef.current;
+    const rawRate = speechDur / audio.duration;
     const videoRate = Math.min(Math.max(rawRate, 0.25), 2.0);
     if (ytRef.current) ytRef.current.setPlaybackRate(videoRate);
 
@@ -337,7 +344,7 @@ export default function Home() {
       const videoPos = ytRef.current.getCurrentTime() ?? 0;
       const videoOffsetInSeg = Math.max(0, videoPos - seg);
       // Apply manual sync offset: positive offset = audio should be further ahead
-      const baseSeek = (videoOffsetInSeg / SEGMENT_STRIDE) * audio.duration;
+      const baseSeek = (videoOffsetInSeg / speechDur) * audio.duration;
       const seekPos = Math.min(
         Math.max(baseSeek + syncOffsetRef.current, 0),
         audio.duration - 0.3
@@ -352,7 +359,7 @@ export default function Home() {
   // ── Apply correct audio.playbackRate to compensate for YouTube rate rounding ──
   const applyAudioRateCompensation = useCallback((audioEl: HTMLAudioElement) => {
     if (!audioEl.duration || audioEl.duration <= 0) return;
-    const rawRate = SEGMENT_STRIDE / audioEl.duration;
+    const rawRate = currentSpeechDurRef.current / audioEl.duration;
     const actualVideoRate = actualVideoRateRef.current;
     // If YouTube rounded 1.217 → 1.25, speed audio by same ratio so both finish together
     const compensated = actualVideoRate / rawRate;
@@ -368,7 +375,7 @@ export default function Home() {
     if (seg < 0 || !ytRef.current) return;
 
     // Always enforce correct video rate (prevents YouTube from silently resetting it)
-    const rawRate = SEGMENT_STRIDE / audioEl.duration;
+    const rawRate = currentSpeechDurRef.current / audioEl.duration;
     const videoRate = Math.min(Math.max(rawRate, 0.25), 2.0);
     ytRef.current.setPlaybackRate(videoRate);
 
@@ -380,7 +387,7 @@ export default function Home() {
     const videoPos = ytRef.current.getCurrentTime() ?? 0;
     const videoOffsetInSeg = Math.max(0, videoPos - seg);
     // Target position includes the manual sync offset
-    const expectedAudioPos = (videoOffsetInSeg / SEGMENT_STRIDE) * audioEl.duration + syncOffsetRef.current;
+    const expectedAudioPos = (videoOffsetInSeg / currentSpeechDurRef.current) * audioEl.duration + syncOffsetRef.current;
 
     if (expectedAudioPos >= audioEl.duration - 0.3) return;
 
@@ -407,7 +414,7 @@ export default function Home() {
       // Same segment — seek audio proportionally to match new video position
       const videoOffsetInSeg = Math.max(0, newVideoTime - currentSeg);
       const newAudioPos = Math.min(
-        (videoOffsetInSeg / SEGMENT_STRIDE) * audioEl.duration,
+        (videoOffsetInSeg / currentSpeechDurRef.current) * audioEl.duration,
         audioEl.duration - 0.3
       );
       audioEl.currentTime = Math.max(newAudioPos, 0);
@@ -446,7 +453,7 @@ export default function Home() {
     if (audioEl && !audioEl.paused && !audioEl.ended && audioEl.duration > 0 && seg >= 0 && ytRef.current) {
       const videoPos = ytRef.current.getCurrentTime() ?? 0;
       const videoOffsetInSeg = Math.max(0, videoPos - seg);
-      const target = Math.min((videoOffsetInSeg / SEGMENT_STRIDE) * audioEl.duration, audioEl.duration - 0.3);
+      const target = Math.min((videoOffsetInSeg / currentSpeechDurRef.current) * audioEl.duration, audioEl.duration - 0.3);
       audioEl.currentTime = Math.max(target, 0);
     }
   }, []);
@@ -458,7 +465,7 @@ export default function Home() {
 
     const videoPos = ytRef.current.getCurrentTime() ?? 0;
     const videoOffsetInSeg = Math.max(0, videoPos - seg);
-    const expectedAudioPos = (videoOffsetInSeg / SEGMENT_STRIDE) * audioEl.duration;
+    const expectedAudioPos = (videoOffsetInSeg / currentSpeechDurRef.current) * audioEl.duration;
     const drift = audioEl.currentTime - expectedAudioPos; // positive = audio ahead
 
     // Apply drift as new offset and seek audio to correct position
@@ -521,6 +528,8 @@ export default function Home() {
 
     playingSegRef.current = seg;
     segPlayStartMsRef.current = Date.now();
+    // Update speech duration for this segment (drives rawRate in sync calculations)
+    currentSpeechDurRef.current = job.speechDuration ?? SEGMENT_STRIDE;
 
     // Build word timings for this segment and merge into allWordsRef
     const newWords = buildWordTimings(job.translation || '', seg);
@@ -575,6 +584,7 @@ export default function Home() {
 
         playingSegRef.current = nextSeg;
         segPlayStartMsRef.current = Date.now();
+        currentSpeechDurRef.current = nextJob.speechDuration ?? SEGMENT_STRIDE;
 
         applySyncRates(nowActive);
         nowActive.onloadedmetadata = () => applySyncRates(nowActive);
@@ -618,7 +628,7 @@ export default function Home() {
     const seg = playingSegRef.current;
     if (audioEl && audioEl.duration > 0 && seg >= 0) {
       const offsetInSeg = Math.max(0, targetTs - seg);
-      const audioTarget = Math.min((offsetInSeg / SEGMENT_STRIDE) * audioEl.duration, audioEl.duration - 0.1);
+      const audioTarget = Math.min((offsetInSeg / currentSpeechDurRef.current) * audioEl.duration, audioEl.duration - 0.1);
       audioEl.currentTime = Math.max(audioTarget, 0);
     }
 
@@ -673,7 +683,7 @@ export default function Home() {
           let effectiveTs: number;
           if (audioEl && !audioEl.paused && !audioEl.ended && audioEl.duration > 0 && playingSegRef.current >= 0) {
             // Use audio time as source of truth — matches what's being spoken
-            effectiveTs = playingSegRef.current + (audioEl.currentTime / audioEl.duration) * SEGMENT_STRIDE;
+            effectiveTs = playingSegRef.current + (audioEl.currentTime / audioEl.duration) * currentSpeechDurRef.current;
           } else {
             effectiveTs = currentTime;
           }
@@ -928,7 +938,7 @@ export default function Home() {
                     // Immediately compensate audio rate for YouTube's rounding
                     const audioEl = getActiveAudio();
                     if (audioEl && !audioEl.paused && !audioEl.ended && audioEl.duration > 0) {
-                      const rawRate = SEGMENT_STRIDE / audioEl.duration;
+                      const rawRate = currentSpeechDurRef.current / audioEl.duration;
                       const compensated = actualRate / rawRate;
                       audioEl.playbackRate = Math.min(Math.max(compensated, 0.5), 4.0);
                     }

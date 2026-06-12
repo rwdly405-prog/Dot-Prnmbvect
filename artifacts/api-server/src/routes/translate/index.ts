@@ -141,6 +141,7 @@ router.get("/translate/status/:jobId", (req, res) => {
     startTime: job.startTime,
     suggestedRate: job.suggestedRate,
     videoSlowdown: job.videoSlowdown,
+    speechDuration: job.speechDuration,
   });
 });
 

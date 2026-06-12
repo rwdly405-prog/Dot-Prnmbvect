@@ -13,6 +13,7 @@ export interface Job {
   startTime: number | null;
   suggestedRate: number | null;
   videoSlowdown: number | null;
+  speechDuration: number | null;
   createdAt: number;
 }
 
@@ -50,6 +51,7 @@ export function createJob(startTime: number): Job {
     startTime,
     suggestedRate: null,
     videoSlowdown: null,
+    speechDuration: null,
     createdAt: Date.now(),
   };
   jobs.set(jobId, job);

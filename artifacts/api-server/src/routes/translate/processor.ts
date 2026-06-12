@@ -53,6 +53,7 @@ interface ProcessOptions {
   startTime: number;
   voice: string;
   translationEngine?: TranslationEngine;
+  forceAudioExtraction?: boolean;
 }
 
 async function getAudioDuration(filePath: string): Promise<number> {
@@ -188,17 +189,25 @@ async function downloadAudioSegment(
 // ── Step 2: Transcribe audio with Whisper (base model) ────────────────────
 const TRANSCRIBE_SCRIPT = join(process.cwd(), "transcribe.py");
 
-async function transcribeWithWhisper(audioPath: string): Promise<string> {
+interface TranscribeResult {
+  text: string;
+  speechDuration: number; // seconds of actual detected speech (last segment end time)
+}
+
+async function transcribeWithWhisper(audioPath: string): Promise<TranscribeResult> {
   const { stdout, stderr } = await execFileAsync(
     pythonBin,
     [TRANSCRIBE_SCRIPT, audioPath],
     { timeout: 180_000, maxBuffer: 10 * 1024 * 1024 }
   );
   if (stderr) logger.warn({ stderr: stderr.slice(0, 300) }, "Transcribe stderr");
-  const result = JSON.parse(stdout.trim()) as { text?: string; error?: string };
+  const result = JSON.parse(stdout.trim()) as { text?: string; speechDuration?: number; error?: string };
   if (result.error) throw new Error(`فشل التعرف على الكلام: ${result.error}`);
   if (!result.text) throw new Error("نتيجة فارغة من التعرف على الكلام");
-  return result.text;
+  return {
+    text: result.text,
+    speechDuration: result.speechDuration ?? SEGMENT_STRIDE,
+  };
 }
 
 export async function processVideoSegment(options: ProcessOptions): Promise<void> {
@@ -236,11 +245,15 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
     }
 
     // ── Step 2: Transcribe with Whisper (base model) ───────────────────────
+    let speechDuration = SEGMENT_STRIDE; // fallback: full segment width
     if (audioDownloaded) {
       updateJob(jobId, { progress: "🎙️ تحويل الصوت إلى نص (Whisper base)..." });
       logger.info({ jobId }, "Transcribing audio with Whisper base model");
-      transcript = await transcribeWithWhisper(audioInputPath);
-      logger.info({ jobId, chars: transcript.length, method: "whisper" }, "Transcript ready");
+      const whisperResult = await transcribeWithWhisper(audioInputPath);
+      transcript = whisperResult.text;
+      // Use actual speech duration — but never less than 1s or more than SEGMENT_STRIDE
+      speechDuration = Math.min(Math.max(whisperResult.speechDuration, 1.0), SEGMENT_STRIDE);
+      logger.info({ jobId, chars: transcript.length, speechDuration: speechDuration.toFixed(2), method: "whisper" }, "Transcript ready");
     }
 
     if (!audioDownloaded) {
@@ -273,22 +286,31 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
 
     // ── Step 5: Smart speed calculation ───────────────────────────────────
     //
-    // Strategy:
-    //   1. requiredSpeed = naturalDuration / SEGMENT_STRIDE
-    //   2. Clamp ttsSpeed to [1.0, 1.7] — keeps speech natural
+    // Strategy (using ACTUAL speech duration from Whisper, not full segment):
+    //   1. requiredSpeed = naturalDuration / speechDuration
+    //        → how fast TTS must run to match original speech timing
+    //   2. ttsSpeed = clamp(requiredSpeed, MIN_ATEMPO=1.0, MAX_ATEMPO=1.7)
+    //        → cap at 1.7× to keep Arabic speech natural
     //   3. adjustedDuration = naturalDuration / ttsSpeed
-    //   4. videoSlowdown = SEGMENT_STRIDE / adjustedDuration
-    //      → video slows when ttsSpeed was capped (translation too long)
+    //        → actual audio file length after speed adjustment
+    //   4. videoSlowdown = speechDuration / adjustedDuration
+    //        → < 1.0 when translation too long (video slows proportionally)
+    //        → = 1.0 when requiredSpeed ≤ 1.7 (no video adjustment needed)
+    //
+    // Frontend rawRate = speechDuration / audio.duration = 1/videoSlowdown
+    //   → video plays at 1.0× when requiredSpeed ≤ 1.7  ✓
+    //   → video slows proportionally when requiredSpeed > 1.7  ✓
     //
     const naturalDuration  = await getAudioDuration(naturalPath);
-    const requiredSpeed    = naturalDuration / SEGMENT_STRIDE;
+    const requiredSpeed    = naturalDuration / speechDuration;
     const ttsSpeed         = Math.min(Math.max(requiredSpeed, MIN_ATEMPO), MAX_ATEMPO);
     const adjustedDuration = naturalDuration / ttsSpeed;
-    const videoSlowdown    = SEGMENT_STRIDE / adjustedDuration;
+    const videoSlowdown    = speechDuration / adjustedDuration; // 1.0 when no cap hit
 
     logger.info(
       {
         jobId,
+        speechDuration: speechDuration.toFixed(2),
         naturalDuration: naturalDuration.toFixed(2),
         requiredSpeed: requiredSpeed.toFixed(3),
         ttsSpeed: ttsSpeed.toFixed(3),
@@ -300,30 +322,11 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
 
     updateJob(jobId, { progress: "⚙️ ضبط سرعة الصوت الذكية..." });
 
-    // ── Step 6: Safety trim + apply atempo via ffmpeg ─────────────────────
-    // If TTS is too long even after speed cap, trim at the max natural duration
-    // that would fit inside SEGMENT_STRIDE after MAX_ATEMPO compression.
-    // This prevents the video from needing to slow below 0.9x.
-    const MAX_NATURAL = SEGMENT_STRIDE * MAX_ATEMPO; // 59 * 1.7 = 100.3s
-    let sourceForAtempo = naturalPath;
-    if (naturalDuration > MAX_NATURAL) {
-      logger.warn({ jobId, naturalDuration: naturalDuration.toFixed(2), MAX_NATURAL: MAX_NATURAL.toFixed(2) }, "TTS too long — trimming to max natural duration");
-      const trimmedPath = join(tmpDir, `${jobId}-trimmed.mp3`);
-      await execFileAsync("ffmpeg", [
-        "-i", naturalPath,
-        "-t", MAX_NATURAL.toFixed(2),
-        "-c", "copy",
-        "-y", trimmedPath,
-      ], { timeout: 30_000 });
-      if (existsSync(trimmedPath)) {
-        sourceForAtempo = trimmedPath;
-      }
-    }
-
+    // ── Step 6: Apply atempo via ffmpeg ───────────────────────────────────
     if (ttsSpeed > 1.02) {
-      await applyAtempo(sourceForAtempo, audioOutputPath, ttsSpeed);
+      await applyAtempo(naturalPath, audioOutputPath, ttsSpeed);
     } else {
-      await copyFile(sourceForAtempo, audioOutputPath);
+      await copyFile(naturalPath, audioOutputPath);
     }
 
     if (!existsSync(audioOutputPath)) {
@@ -336,6 +339,7 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
       progress: "✅ اكتمل! جاهز للتشغيل",
       suggestedRate: ttsSpeed,
       videoSlowdown,
+      speechDuration,
     });
     logger.info({ jobId, ttsSpeed: ttsSpeed.toFixed(3) }, "Processing complete");
 
