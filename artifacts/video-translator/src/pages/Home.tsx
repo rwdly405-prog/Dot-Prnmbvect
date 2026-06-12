@@ -24,7 +24,7 @@ const SEGMENT_STRIDE = 59;
 const SEGMENT_WINDOW = 60;
 const POLL_MS = 800;
 const MAX_RETRIES = 2;
-const DRIFT_COOLDOWN_MS = 5000;
+const DRIFT_COOLDOWN_MS = 1500;
 
 type TranslationEngine = 'openai' | 'google' | 'pollinations';
 
@@ -340,7 +340,8 @@ export default function Home() {
         Math.max(baseSeek + syncOffsetRef.current, 0),
         audio.duration - 0.3
       );
-      if (seekPos > 2.5) {
+      // Always seek audio to match video position (even small offsets matter for sync)
+      if (seekPos > 0.05) {
         audio.currentTime = seekPos;
       }
     }
@@ -365,9 +366,13 @@ export default function Home() {
 
     const drift = audioEl.currentTime - expectedAudioPos;
 
-    // Correct drift in both directions: audio behind OR ahead of video by >3s
-    if (Math.abs(drift) > 3.0) {
+    // Correct drift in both directions: audio behind OR ahead of video by >1.5s
+    if (Math.abs(drift) > 1.5) {
       audioEl.currentTime = Math.min(Math.max(expectedAudioPos, 0), audioEl.duration - 0.3);
+      // Re-assert video rate in case YouTube reset it
+      const rawRate = SEGMENT_STRIDE / audioEl.duration;
+      const videoRate = Math.min(Math.max(rawRate, 0.25), 2.0);
+      if (ytRef.current) ytRef.current.setPlaybackRate(videoRate);
     }
   }, []);
 
@@ -699,7 +704,7 @@ export default function Home() {
         }
 
         const nowMs = Date.now();
-        if (nowMs - lastSyncCheckMs > 2000 && !waitingRef.current) {
+        if (nowMs - lastSyncCheckMs > 750 && !waitingRef.current) {
           lastSyncCheckMs = nowMs;
           syncAudioToVideo();
         }
