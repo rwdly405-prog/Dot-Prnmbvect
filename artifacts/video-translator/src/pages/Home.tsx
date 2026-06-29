@@ -229,6 +229,8 @@ export default function Home() {
   // ── Word-level display ────────────────────────────────────────────────────
   const allWordsRef = useRef<WordTiming[]>([]);
   const currentWordIndexRef = useRef<number>(-1);
+  // Subtitle display: single phrase at a time
+  const currentSubtitleRef = useRef<string>('');
 
   const [jobs, setJobs] = useState<Map<number, SegJob>>(new Map());
   const [activeSeg, setActiveSeg] = useState<number>(-1);
@@ -243,6 +245,7 @@ export default function Home() {
   const [isWaitingForProcess, setIsWaitingForProcess] = useState(false);
   const [currentWords, setCurrentWords] = useState<string[]>([]);
   const [currentWordIdx, setCurrentWordIdx] = useState<number>(-1);
+  const [currentSubtitle, setCurrentSubtitle] = useState<string>('');
 
   const [showCookies, setShowCookies] = useState(false);
   const [cookieText, setCookieText] = useState('');
@@ -265,6 +268,33 @@ export default function Home() {
     fetchCookieStatus().then(setCookieStatus);
     fetchYtCookieStatus().then(setYtCookieStatus);
   }, []);
+
+  // ── Auto-extract start time from YouTube URL (?t= parameter) ─────────────
+  useEffect(() => {
+    if (!url) return;
+    try {
+      const u = new URL(url);
+      const tParam = u.searchParams.get('t');
+      if (!tParam) return;
+      // Support both "120" (seconds) and "2m0s" or "120s" formats
+      let secs = 0;
+      const mMatch = tParam.match(/(\d+)m(\d+)s?/);
+      const sMatch = tParam.match(/^(\d+)s?$/);
+      if (mMatch) {
+        secs = parseInt(mMatch[1]) * 60 + parseInt(mMatch[2]);
+      } else if (sMatch) {
+        secs = parseInt(sMatch[1]);
+      }
+      if (secs > 0) {
+        const h = Math.floor(secs / 3600);
+        const m = Math.floor((secs % 3600) / 60);
+        const s = secs % 60;
+        setStartTimeInput(
+          `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+        );
+      }
+    } catch { /* invalid URL — ignore */ }
+  }, [url]);
 
   useEffect(() => {
     if (modelsData?.voices?.length && !selectedVoice) {
@@ -328,9 +358,6 @@ export default function Home() {
   const applySyncRates = useCallback((audio: HTMLAudioElement) => {
     if (!audio.duration || audio.duration <= 0) return;
 
-    // Set audio to 1.0 initially; onPlaybackRateChange fires within ~50ms and adjusts it
-    audio.playbackRate = 1.0;
-
     // rawRate = speechDuration / audio.duration
     //   = 1.0 when requiredSpeed ≤ 1.7 (no video adjustment needed)
     //   < 1.0 when translation is too long (video slows proportionally)
@@ -338,6 +365,12 @@ export default function Home() {
     const rawRate = speechDur / audio.duration;
     const videoRate = Math.min(Math.max(rawRate, 0.25), 2.0);
     if (ytRef.current) ytRef.current.setPlaybackRate(videoRate);
+
+    // Immediately compensate audio rate based on requested videoRate (no ~50ms lag).
+    // onPlaybackRateChange will fine-tune with the actual rounded YouTube rate.
+    const immediateCompensated = videoRate / rawRate;
+    audio.playbackRate = Math.min(Math.max(immediateCompensated, 0.5), 4.0);
+    actualVideoRateRef.current = videoRate;
 
     const seg = playingSegRef.current;
     if (seg >= 0 && ytRef.current) {
@@ -669,6 +702,8 @@ export default function Home() {
     currentWordIndexRef.current = -1;
     setCurrentWordIdx(-1);
     setCurrentWords([]);
+    currentSubtitleRef.current = '';
+    setCurrentSubtitle('');
     const dur = ytRef.current.getDuration() || duration;
 
     const runLoop = async () => {
@@ -676,17 +711,33 @@ export default function Home() {
       while (!stopRequestedRef.current) {
         const currentTime = ytRef.current?.getCurrentTime() ?? 0;
 
-        // ── Word display: driven by audio time for accurate TTS sync ──────────
+        // ── Subtitle + word display: driven by audio time ────────────────────
+        const audioEl = getActiveAudio();
+        let effectiveTs: number;
+        if (audioEl && !audioEl.paused && !audioEl.ended && audioEl.duration > 0 && playingSegRef.current >= 0) {
+          effectiveTs = playingSegRef.current + (audioEl.currentTime / audioEl.duration) * currentSpeechDurRef.current;
+        } else {
+          effectiveTs = currentTime;
+        }
+
+        // Single subtitle line: find the [HH:MM:SS] entry matching effectiveTs
+        const segJobForSub = jobsRef.current.get(playingSegRef.current >= 0 ? playingSegRef.current : Math.floor(currentTime / SEGMENT_STRIDE) * SEGMENT_STRIDE);
+        if (segJobForSub?.translation) {
+          const subSegs = parseTranslationSegments(segJobForSub.translation);
+          let phrase = '';
+          for (const s of subSegs) {
+            if (s.ts <= effectiveTs) phrase = s.text;
+            else break;
+          }
+          if (phrase !== currentSubtitleRef.current) {
+            currentSubtitleRef.current = phrase;
+            setCurrentSubtitle(phrase);
+          }
+        }
+
+        // Word index (for navigation)
         const words = allWordsRef.current;
         if (words.length > 0) {
-          const audioEl = getActiveAudio();
-          let effectiveTs: number;
-          if (audioEl && !audioEl.paused && !audioEl.ended && audioEl.duration > 0 && playingSegRef.current >= 0) {
-            // Use audio time as source of truth — matches what's being spoken
-            effectiveTs = playingSegRef.current + (audioEl.currentTime / audioEl.duration) * currentSpeechDurRef.current;
-          } else {
-            effectiveTs = currentTime;
-          }
           let bestIdx = -1;
           for (let i = 0; i < words.length; i++) {
             if (words[i].ts <= effectiveTs) bestIdx = i;
@@ -755,6 +806,8 @@ export default function Home() {
     currentWordIndexRef.current = -1;
     setCurrentWordIdx(-1);
     setCurrentWords([]);
+    currentSubtitleRef.current = '';
+    setCurrentSubtitle('');
   }, []);
 
   const handleCookieChange = (text: string) => {
@@ -975,36 +1028,22 @@ export default function Home() {
             </div>
 
             <AnimatePresence>
-              {isRunning && currentWords.length > 0 && (
-                <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
-                  className="px-4 py-3 bg-black/70 border-t border-white/10">
-                  {/* Word-by-word display — current word highlighted */}
-                  <div className="flex flex-wrap gap-x-1.5 gap-y-1 justify-center leading-relaxed min-h-[2rem]">
-                    {currentWords.map((word, i) => {
-                      const isCurrent = i === currentWordIdx;
-                      const isPast = currentWordIdx >= 0 && i < currentWordIdx;
-                      return (
-                        <span key={i} className={`text-base font-medium transition-colors duration-75 ${
-                          isCurrent
-                            ? 'text-yellow-300 font-bold underline underline-offset-2'
-                            : isPast
-                            ? 'text-slate-500'
-                            : 'text-white'
-                        }`}>
-                          {word}
-                        </span>
-                      );
-                    })}
-                  </div>
-                  {/* Prev / Next word navigation */}
-                  <div className="flex justify-center gap-4 mt-2">
-                    <Button size="sm" variant="ghost" onClick={() => navigateWord(-1)} className="text-slate-300 hover:text-white hover:bg-white/10">
-                      <ChevronRight className="w-4 h-4 ml-1" />السابق
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => navigateWord(1)} className="text-slate-300 hover:text-white hover:bg-white/10">
-                      التالي<ChevronLeft className="w-4 h-4 mr-1" />
-                    </Button>
-                  </div>
+              {isRunning && currentSubtitle && (
+                <motion.div
+                  key={currentSubtitle}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.15 }}
+                  className="px-5 py-3 bg-black/85 border-t border-white/10"
+                >
+                  <p
+                    className="text-white text-xl font-semibold text-center leading-snug tracking-wide"
+                    dir="rtl"
+                    style={{ textShadow: '0 1px 4px rgba(0,0,0,0.8)' }}
+                  >
+                    {currentSubtitle}
+                  </p>
                 </motion.div>
               )}
             </AnimatePresence>

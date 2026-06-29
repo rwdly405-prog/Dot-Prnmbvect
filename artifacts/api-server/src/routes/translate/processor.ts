@@ -333,12 +333,23 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
       throw new Error("فشل معالجة الصوت");
     }
 
+    // Measure ACTUAL output file duration (not calculated) — ffmpeg atempo may vary slightly
+    const actualOutputDuration = await getAudioDuration(audioOutputPath);
+    // videoSlowdown from real duration: frontend uses audio.duration directly, but
+    // this accurate value is used for display and server-side consistency.
+    const actualVideoSlowdown = speechDuration / actualOutputDuration;
+
+    logger.info(
+      { jobId, actualOutputDuration: actualOutputDuration.toFixed(2), actualVideoSlowdown: actualVideoSlowdown.toFixed(3) },
+      "Actual output audio measured"
+    );
+
     audioJobMap.set(jobId, audioOutputPath);
     updateJob(jobId, {
       status: "completed",
       progress: "✅ اكتمل! جاهز للتشغيل",
       suggestedRate: ttsSpeed,
-      videoSlowdown,
+      videoSlowdown: actualVideoSlowdown,
       speechDuration,
     });
     logger.info({ jobId, ttsSpeed: ttsSpeed.toFixed(3) }, "Processing complete");
