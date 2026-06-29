@@ -195,6 +195,7 @@ export default function Home() {
 
   const ytRef = useRef<any>(null);
   const actualVideoRateRef = useRef(1.0); // rate YouTube actually applied (may differ from requested)
+  const requestedVideoRateRef = useRef(1.0); // last rate we requested via setPlaybackRate (for stale-event guard)
   const currentSpeechDurRef = useRef(SEGMENT_STRIDE); // actual speech duration of playing segment
 
   // ── Dual audio elements for gapless playback ────────────────────────────
@@ -364,6 +365,7 @@ export default function Home() {
     const speechDur = currentSpeechDurRef.current;
     const rawRate = speechDur / audio.duration;
     const videoRate = Math.min(Math.max(rawRate, 0.25), 2.0);
+    requestedVideoRateRef.current = videoRate; // must be set BEFORE setPlaybackRate so the event guard works
     if (ytRef.current) ytRef.current.setPlaybackRate(videoRate);
 
     // Immediately compensate audio rate based on requested videoRate (no ~50ms lag).
@@ -410,6 +412,7 @@ export default function Home() {
     // Always enforce correct video rate (prevents YouTube from silently resetting it)
     const rawRate = currentSpeechDurRef.current / audioEl.duration;
     const videoRate = Math.min(Math.max(rawRate, 0.25), 2.0);
+    requestedVideoRateRef.current = videoRate;
     ytRef.current.setPlaybackRate(videoRate);
 
     // Always enforce compensated audio rate
@@ -988,7 +991,11 @@ export default function Home() {
                   onPlaybackRateChange={(e: any) => {
                     const actualRate = e.data as number;
                     actualVideoRateRef.current = actualRate;
-                    // Immediately compensate audio rate for YouTube's rounding
+                    // Guard: ignore stale rate-change events from a PREVIOUS segment's setPlaybackRate(1.0).
+                    // YouTube fires onPlaybackRateChange asynchronously; if the rate differs by >0.26
+                    // from what we last requested (one YouTube rate step = 0.25), this event is stale.
+                    if (Math.abs(actualRate - requestedVideoRateRef.current) > 0.26) return;
+                    // Compensate audio rate for YouTube's rounding (e.g. requested 1.22 → got 1.25)
                     const audioEl = getActiveAudio();
                     if (audioEl && !audioEl.paused && !audioEl.ended && audioEl.duration > 0) {
                       const rawRate = currentSpeechDurRef.current / audioEl.duration;
