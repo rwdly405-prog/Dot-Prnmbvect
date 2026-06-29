@@ -582,8 +582,16 @@ export default function Home() {
 
     audioEl.onended = () => {
       finishedSegRef.current = seg;
-      // ── Don't clear words/display — keep showing last word until next segment starts ──
-      if (ytRef.current) ytRef.current.setPlaybackRate(1.0);
+      playingSegRef.current = -1;
+      // Delay rate reset: give runLoop 350ms to start the next segment first.
+      // If next segment starts in time, its applySyncRates updates requestedVideoRateRef
+      // to the new segment's rate, so this reset becomes a no-op (playingSegRef >= 0).
+      setTimeout(() => {
+        if (playingSegRef.current < 0 && ytRef.current) {
+          requestedVideoRateRef.current = 1.0;
+          ytRef.current.setPlaybackRate(1.0);
+        }
+      }, 350);
 
       // Save standby state BEFORE we clear it (gapless bug fix)
       const wasStandbyReady = standbyReadyRef.current;
@@ -626,9 +634,15 @@ export default function Home() {
         nowActive.onloadedmetadata = () => applySyncRates(nowActive);
         nowActive.onended = () => {
           finishedSegRef.current = nextSeg;
-          if (ytRef.current) ytRef.current.setPlaybackRate(1.0);
           standbyReadyRef.current = false;
           playingSegRef.current = -1;
+          // Delay rate reset so next segment's applySyncRates runs first
+          setTimeout(() => {
+            if (playingSegRef.current < 0 && ytRef.current) {
+              requestedVideoRateRef.current = 1.0;
+              ytRef.current.setPlaybackRate(1.0);
+            }
+          }, 350);
         };
         nowActive.play().catch(() => {});
       } else {

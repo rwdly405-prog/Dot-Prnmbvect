@@ -31,10 +31,10 @@ const SEGMENT_DURATION = 60;
 const SEGMENT_STRIDE = 59;
 
 // ── Smart Speed Constants ──────────────────────────────────────────────────
-const MIN_ATEMPO = 1.0;
-// Cap TTS speed at 1.7× for natural-sounding Arabic speech.
-// If TTS is still too long at 1.7×, the video is slowed to compensate.
-const MAX_ATEMPO = 1.7;
+const MIN_ATEMPO = 0.85; // allow TTS to slow down so audio fills speechDuration (keeps video at ~1.0×)
+// Cap TTS speed: 2.2× allows Arabic (which runs ~1.5-2× longer than English) to fit in the segment
+// without forcing the video to slow below 0.9×. If still too long at 2.2×, video slows proportionally.
+const MAX_ATEMPO = 2.2;
 
 const audioJobMap = new Map<string, string>();
 const lastTranslationByUrl = new Map<string, string>();
