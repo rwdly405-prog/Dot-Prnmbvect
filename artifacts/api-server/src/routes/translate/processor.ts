@@ -31,10 +31,11 @@ const SEGMENT_DURATION = 60;
 const SEGMENT_STRIDE = 59;
 
 // ── Smart Speed Constants ──────────────────────────────────────────────────
-const MIN_ATEMPO = 0.85; // allow TTS to slow down so audio fills speechDuration (keeps video at ~1.0×)
-// Cap TTS speed: 2.2× allows Arabic (which runs ~1.5-2× longer than English) to fit in the segment
-// without forcing the video to slow below 0.9×. If still too long at 2.2×, video slows proportionally.
-const MAX_ATEMPO = 2.2;
+// Two-pass TTS strategy: first synthesize at 1.0× to measure natural duration,
+// then re-synthesize using edge_tts native rate (cleaner than ffmpeg atempo),
+// finally apply tiny atempo correction for any remaining difference.
+const MIN_ATEMPO = 1.0; // no slowing below natural rate (Arabic is never shorter than source)
+const MAX_ATEMPO = 1.7; // cap TTS speed; above 1.7× speech becomes unclear even with two-pass
 
 const audioJobMap = new Map<string, string>();
 const lastTranslationByUrl = new Map<string, string>();
@@ -215,6 +216,7 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
 
   let audioInputPath = "";
   let naturalPath = "";
+  let pass2Path = "";
   let audioOutputPath = "";
 
   try {
@@ -269,16 +271,19 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
     logger.info({ jobId, transcript: transcript.slice(0, 100) }, "Translating");
 
     const prevTranslation = lastTranslationByUrl.get(safeUrl) ?? "";
-    const { translation, cleanText } = await translateWithGemini(transcript, prevTranslation, safeUrl, startTime);
+    const { translation, cleanText } = await translateWithGemini(transcript, prevTranslation, safeUrl, startTime, speechDuration);
     lastTranslationByUrl.set(safeUrl, cleanText.slice(-300));
 
     if (!cleanText.trim()) throw new Error("فشلت الترجمة: نتيجة فارغة");
 
-    // ── Step 4: TTS at natural rate ────────────────────────────────────────
+    // ── Step 4: TTS Pass 1 — synthesize at natural rate to measure duration ─
     updateJob(jobId, { translation, progress: "🔊 توليد الصوت العربي (TTS)..." });
-    logger.info({ jobId }, "Generating TTS");
+    logger.info({ jobId }, "Generating TTS pass 1 (natural rate)");
 
-    await synthesizeEdgeTTS(cleanText, voice, 1.0, naturalPath);
+    // Convert English digits to Arabic-Indic for better multilingual TTS rendering
+    const ttsText = cleanText.replace(/[0-9]/g, d => "٠١٢٣٤٥٦٧٨٩"[parseInt(d)]);
+
+    await synthesizeEdgeTTS(ttsText, voice, 1.0, naturalPath);
 
     if (!existsSync(naturalPath)) {
       throw new Error("فشل توليد الصوت");
@@ -286,27 +291,16 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
 
     // ── Step 5: Smart speed calculation ───────────────────────────────────
     //
-    // Strategy (using ACTUAL speech duration from Whisper, not full segment):
-    //   1. requiredSpeed = naturalDuration / speechDuration
-    //        → how fast TTS must run to match original speech timing
-    //   2. ttsSpeed = clamp(requiredSpeed, MIN_ATEMPO=0.85, MAX_ATEMPO=2.2)
-    //        → slow to 0.85× when Arabic is short (fills silence instead of speeding video)
-    //        → cap at 2.2× when Arabic is long (Arabic is typically 1.5-2× longer than English)
-    //   3. adjustedDuration = naturalDuration / ttsSpeed
-    //        → actual audio file length after speed adjustment
-    //   4. videoSlowdown = speechDuration / adjustedDuration
-    //        → < 1.0 when translation too long even at 2.2× (video slows proportionally)
-    //        → = 1.0 when requiredSpeed ≤ 2.2 (no video adjustment needed)
+    // Two-pass strategy:
+    //   Pass 1: TTS at 1.0× → measure naturalDuration
+    //   Compute requiredSpeed = naturalDuration / speechDuration
+    //   Clamp to [MIN_ATEMPO=1.0, MAX_ATEMPO=1.7]
+    //   Pass 2 (if speed needed): Re-synthesize via TTS native rate — cleaner than atempo alone
+    //   Tiny atempo correction: only for small remaining difference after pass 2
     //
-    // Frontend rawRate = speechDuration / audio.duration = 1/videoSlowdown
-    //   → video plays at 1.0× when requiredSpeed ≤ 2.2  ✓
-    //   → video slows proportionally when requiredSpeed > 2.2  ✓
-    //
-    const naturalDuration  = await getAudioDuration(naturalPath);
-    const requiredSpeed    = naturalDuration / speechDuration;
-    const ttsSpeed         = Math.min(Math.max(requiredSpeed, MIN_ATEMPO), MAX_ATEMPO);
-    const adjustedDuration = naturalDuration / ttsSpeed;
-    const videoSlowdown    = speechDuration / adjustedDuration; // 1.0 when no cap hit
+    const naturalDuration = await getAudioDuration(naturalPath);
+    const requiredSpeed   = naturalDuration / speechDuration;
+    const ttsSpeed        = Math.min(Math.max(requiredSpeed, MIN_ATEMPO), MAX_ATEMPO);
 
     logger.info(
       {
@@ -315,19 +309,34 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
         naturalDuration: naturalDuration.toFixed(2),
         requiredSpeed: requiredSpeed.toFixed(3),
         ttsSpeed: ttsSpeed.toFixed(3),
-        adjustedDuration: adjustedDuration.toFixed(2),
-        videoSlowdown: videoSlowdown.toFixed(3),
       },
-      "Smart speed calculated"
+      "Smart speed calculated (two-pass)"
     );
 
     updateJob(jobId, { progress: "⚙️ ضبط سرعة الصوت الذكية..." });
 
-    // ── Step 6: Apply atempo via ffmpeg ───────────────────────────────────
-    // Apply speed adjustment when rate differs from 1.0 by more than 2% in EITHER direction.
-    // This covers both speeding up (>1.02) AND slowing down (<0.98) for MIN_ATEMPO=0.85.
+    // ── Step 6: Two-pass speed adjustment ────────────────────────────────
     if (Math.abs(ttsSpeed - 1.0) > 0.02) {
-      await applyAtempo(naturalPath, audioOutputPath, ttsSpeed);
+      // Pass 2: re-synthesize using TTS engine's native rate (prosody SSML) — sounds cleaner
+      const tmpDir2 = await mkdtemp(join(tmpdir(), "vt2-"));
+      pass2Path = join(tmpDir2, `${jobId}-pass2.mp3`);
+      logger.info({ jobId, ttsSpeed: ttsSpeed.toFixed(3) }, "TTS pass 2 (native rate)");
+      await synthesizeEdgeTTS(ttsText, voice, ttsSpeed, pass2Path);
+
+      const pass2Duration = await getAudioDuration(pass2Path);
+      // Small remaining correction: pass2 duration vs target (should be <5% off)
+      const remainingAtempo = Math.min(Math.max(pass2Duration / speechDuration, 0.5), 2.0);
+
+      logger.info(
+        { jobId, pass2Duration: pass2Duration.toFixed(2), remainingAtempo: remainingAtempo.toFixed(3) },
+        "TTS pass 2 measured"
+      );
+
+      if (Math.abs(remainingAtempo - 1.0) > 0.02) {
+        await applyAtempo(pass2Path, audioOutputPath, remainingAtempo);
+      } else {
+        await copyFile(pass2Path, audioOutputPath);
+      }
     } else {
       await copyFile(naturalPath, audioOutputPath);
     }
@@ -366,7 +375,7 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
       error: msg,
     });
   } finally {
-    for (const p of [audioInputPath, naturalPath]) {
+    for (const p of [audioInputPath, naturalPath, pass2Path]) {
       try { if (p && existsSync(p)) await unlink(p); } catch { /* ignore */ }
     }
   }

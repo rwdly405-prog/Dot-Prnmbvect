@@ -89,6 +89,7 @@ export async function translateWithGemini(
   context?: string,
   videoUrl?: string,
   startTime?: number,
+  speechDuration?: number,
 ): Promise<TranslationResult> {
   if (!_serverReady) await startServer();
 
@@ -100,6 +101,7 @@ export async function translateWithGemini(
       context: context ?? "",
       videoUrl: videoUrl ?? "",
       startTime: startTime ?? 0,
+      speechDuration: speechDuration ?? 0,
     }),
     signal: AbortSignal.timeout(200_000),
   });

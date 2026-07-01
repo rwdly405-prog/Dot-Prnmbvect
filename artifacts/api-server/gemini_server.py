@@ -210,6 +210,7 @@ async def handle_translate(request: web.Request) -> web.Response:
         text = (data.get("text") or "").strip()
         context = (data.get("context") or "").strip()
         start_time = int(data.get("startTime") or 0)
+        speech_duration = float(data.get("speechDuration") or 0)
         if not text:
             return web.json_response({"error": "النص فارغ"}, status=400)
 
@@ -224,6 +225,14 @@ async def handle_translate(request: web.Request) -> web.Response:
             f"{context if context else '(none)'}\n\n"
         )
 
+        length_hint = ""
+        if speech_duration > 0:
+            length_hint = (
+                f"6. LENGTH BUDGET: The original speech lasts {speech_duration:.1f} seconds. "
+                "Keep the Arabic concise — aim for at most 130% of the source word count "
+                "so TTS does not require extreme speed. Prefer natural phrasing over literal completeness when the budget is tight.\n"
+            )
+
         prompt = (
             "ROLE: Expert Subtitle Localizer & Audio Restorer.\n"
             "TASK: Translate broken/noisy auto-captions into fluent, dramatic Arabic subtitles.\n\n"
@@ -237,7 +246,9 @@ async def handle_translate(request: web.Request) -> web.Response:
             "4. FIX ERRORS: Smartly repair STT (Speech-to-Text) auto-caption typos using context "
             "(e.g., if you see \"sword she\" in a fight, it means \"sword qi\"). Remove filler noise (uh, um).\n"
             "5. LOCALIZATION: Arabize names naturally (John -> جون). "
-            "Convert ALL numbers and symbols into spoken Arabic words (50% -> خمسون بالمئة) for dubbing compatibility.\n\n"
+            "Convert ALL numbers and symbols into spoken Arabic words (50% -> خمسون بالمئة) for dubbing compatibility.\n"
+            f"{length_hint}"
+            "\n"
             f"[START_TIME]: {start_time_str}\n\n"
             f"{context_block}"
             f"[INPUT TO TRANSLATE]:\n{text}\n\n"

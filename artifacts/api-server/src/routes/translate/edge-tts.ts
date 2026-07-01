@@ -48,13 +48,8 @@ function startServer(): Promise<void> {
   return _startPromise;
 }
 
-const OPENAI_FM_VOICE_IDS = new Set([
-  "alloy", "ash", "ballad", "coral", "echo",
-  "fable", "nova", "onyx", "sage", "shimmer", "verse",
-]);
-
 /**
- * Synthesize text — routes to openai.fm or Edge TTS based on voice ID.
+ * Synthesize text using Microsoft Edge TTS (persistent Python server).
  */
 export async function synthesizeEdgeTTS(
   text: string,
@@ -62,57 +57,7 @@ export async function synthesizeEdgeTTS(
   speed: number,
   outputPath: string
 ): Promise<void> {
-  // openai.fm voices use the /synthesize-openai endpoint
-  if (OPENAI_FM_VOICE_IDS.has(voice.toLowerCase())) {
-    return synthesizeOpenAIFM(text, voice, outputPath);
-  }
   return synthesizeEdgeTTSVoice(text, voice, speed, outputPath);
-}
-
-// Fallback Edge TTS voice when openai.fm is blocked (e.g. rate-limited from cloud IPs)
-const OPENAI_FM_FALLBACK_VOICE = "ar-SA-HamedNeural";
-
-/**
- * OpenAI.fm TTS synthesis (GPT-4o mini: alloy, ash, ballad, coral, echo…)
- * Falls back to an Arabic Edge TTS voice if openai.fm is blocked (429/502).
- */
-async function synthesizeOpenAIFM(
-  text: string,
-  voice: string,
-  outputPath: string
-): Promise<void> {
-  try {
-    if (!_serverReady) await startServer();
-
-    const res = await fetch(`${TTS_BASE}/synthesize-openai`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, voice: voice.toLowerCase() }),
-      signal: AbortSignal.timeout(90_000),
-    });
-
-    if (res.ok) {
-      const audioBuffer = await res.arrayBuffer();
-      await writeFile(outputPath, Buffer.from(audioBuffer));
-      return;
-    }
-
-    const status = res.status;
-    const err = await res.json().catch(() => ({ error: `HTTP ${status}` })) as { error?: string };
-
-    // 429 = rate limited / blocked from this IP, 502 = upstream blocked
-    // Fall back silently to Edge TTS so the pipeline never breaks
-    if (status === 429 || status === 502) {
-      logger.warn({ voice, status }, "openai.fm blocked/rate-limited — falling back to Edge TTS");
-      return synthesizeEdgeTTSVoice(text, OPENAI_FM_FALLBACK_VOICE, 1.0, outputPath);
-    }
-
-    throw new Error(err.error || `OpenAI.fm TTS: ${status}`);
-  } catch (e: any) {
-    // Network error — fall back to Edge TTS
-    logger.warn({ err: e?.message }, "OpenAI.fm TTS failed — falling back to Edge TTS");
-    return synthesizeEdgeTTSVoice(text, OPENAI_FM_FALLBACK_VOICE, 1.0, outputPath);
-  }
 }
 
 /**
@@ -177,28 +122,48 @@ function getCLIBin(): string {
 }
 
 export const EDGE_TTS_VOICES = [
-  // ── OpenAI.fm voices (GPT-4o mini TTS) ───────────────────────────────────
-  { id: "alloy",   name: "🤖 Alloy - OpenAI (متوازن)", lang: "en-US" },
-  { id: "ash",     name: "🤖 Ash - OpenAI (واضح)", lang: "en-US" },
-  { id: "ballad",  name: "🤖 Ballad - OpenAI (موسيقي)", lang: "en-US" },
-  { id: "coral",   name: "🤖 Coral - OpenAI (ودود)", lang: "en-US" },
-  { id: "echo",    name: "🤖 Echo - OpenAI (رسمي)", lang: "en-US" },
-  { id: "fable",   name: "🤖 Fable - OpenAI (قصصي)", lang: "en-US" },
-  { id: "nova",    name: "🤖 Nova - OpenAI (نشيط)", lang: "en-US" },
-  { id: "onyx",    name: "🤖 Onyx - OpenAI (عميق)", lang: "en-US" },
-  { id: "sage",    name: "🤖 Sage - OpenAI (هادئ)", lang: "en-US" },
-  { id: "shimmer", name: "🤖 Shimmer - OpenAI (ناعم)", lang: "en-US" },
-  { id: "verse",   name: "🤖 Verse - OpenAI (معبّر)", lang: "en-US" },
-  // ── Microsoft Edge TTS voices ──────────────────────────────────────────
-  { id: "fr-FR-RemyMultilingualNeural", name: "🇫🇷 Remy - متعدد اللغات", lang: "fr-FR" },
-  { id: "ar-SA-HamedNeural", name: "🇸🇦 حامد - السعودية", lang: "ar-SA" },
-  { id: "ar-SA-ZariyahNeural", name: "🇸🇦 ذرية - السعودية", lang: "ar-SA" },
-  { id: "ar-EG-ShakirNeural", name: "🇪🇬 شاكر - مصر", lang: "ar-EG" },
-  { id: "ar-EG-SalmaNeural", name: "🇪🇬 سلمى - مصر", lang: "ar-EG" },
-  { id: "ar-IQ-BasselNeural", name: "🇮🇶 باسل - العراق", lang: "ar-IQ" },
-  { id: "ar-IQ-RanaNeural", name: "🇮🇶 رنا - العراق", lang: "ar-IQ" },
-  { id: "ar-KW-FahedNeural", name: "🇰🇼 فهد - الكويت", lang: "ar-KW" },
-  { id: "ar-KW-NouraNeural", name: "🇰🇼 نورا - الكويت", lang: "ar-KW" },
-  { id: "en-US-JennyMultilingualNeural", name: "🌍 Jenny - متعدد اللغات", lang: "en-US" },
-  { id: "en-US-RyanMultilingualNeural", name: "🌍 Ryan - متعدد اللغات", lang: "en-US" },
+  // ── أصوات عربية أصلية ─────────────────────────────────────────────────────
+  { id: "ar-SA-HamedNeural",   name: "🇸🇦 حامد - السعودية",     lang: "ar-SA", category: "arabic" },
+  { id: "ar-SA-ZariyahNeural", name: "🇸🇦 ذرية - السعودية",     lang: "ar-SA", category: "arabic" },
+  { id: "ar-EG-ShakirNeural",  name: "🇪🇬 شاكر - مصر",          lang: "ar-EG", category: "arabic" },
+  { id: "ar-EG-SalmaNeural",   name: "🇪🇬 سلمى - مصر",          lang: "ar-EG", category: "arabic" },
+  { id: "ar-IQ-BasselNeural",  name: "🇮🇶 باسل - العراق",       lang: "ar-IQ", category: "arabic" },
+  { id: "ar-IQ-RanaNeural",    name: "🇮🇶 رنا - العراق",        lang: "ar-IQ", category: "arabic" },
+  { id: "ar-KW-FahedNeural",   name: "🇰🇼 فهد - الكويت",        lang: "ar-KW", category: "arabic" },
+  { id: "ar-KW-NouraNeural",   name: "🇰🇼 نورا - الكويت",       lang: "ar-KW", category: "arabic" },
+  { id: "ar-AE-HamdanNeural",  name: "🇦🇪 حمدان - الإمارات",   lang: "ar-AE", category: "arabic" },
+  { id: "ar-AE-FatimaNeural",  name: "🇦🇪 فاطمة - الإمارات",   lang: "ar-AE", category: "arabic" },
+  // ── أصوات متعددة اللغات (تتكلم عربي) ────────────────────────────────────
+  { id: "en-US-AvaMultilingualNeural",         name: "🌍 Ava - متعدد اللغات",       lang: "en-US", category: "multilingual" },
+  { id: "en-US-AndrewMultilingualNeural",      name: "🌍 Andrew - متعدد اللغات",    lang: "en-US", category: "multilingual" },
+  { id: "en-US-EmmaMultilingualNeural",        name: "🌍 Emma - متعدد اللغات",      lang: "en-US", category: "multilingual" },
+  { id: "en-US-BrianMultilingualNeural",       name: "🌍 Brian - متعدد اللغات",     lang: "en-US", category: "multilingual" },
+  { id: "en-US-JennyMultilingualNeural",       name: "🌍 Jenny - متعدد اللغات",     lang: "en-US", category: "multilingual" },
+  { id: "en-US-RyanMultilingualNeural",        name: "🌍 Ryan - متعدد اللغات",      lang: "en-US", category: "multilingual" },
+  { id: "en-US-AdamMultilingualNeural",        name: "🌍 Adam - متعدد اللغات",      lang: "en-US", category: "multilingual" },
+  { id: "en-US-AmandaMultilingualNeural",      name: "🌍 Amanda - متعدد اللغات",    lang: "en-US", category: "multilingual" },
+  { id: "en-US-BrandonMultilingualNeural",     name: "🌍 Brandon - متعدد اللغات",   lang: "en-US", category: "multilingual" },
+  { id: "en-US-ChristopherMultilingualNeural", name: "🌍 Christopher - متعدد اللغات", lang: "en-US", category: "multilingual" },
+  { id: "en-US-CoraMultilingualNeural",        name: "🌍 Cora - متعدد اللغات",      lang: "en-US", category: "multilingual" },
+  { id: "en-US-DavisMultilingualNeural",       name: "🌍 Davis - متعدد اللغات",     lang: "en-US", category: "multilingual" },
+  { id: "en-US-DerekMultilingualNeural",       name: "🌍 Derek - متعدد اللغات",     lang: "en-US", category: "multilingual" },
+  { id: "en-US-DustinMultilingualNeural",      name: "🌍 Dustin - متعدد اللغات",    lang: "en-US", category: "multilingual" },
+  { id: "en-US-EvelynMultilingualNeural",      name: "🌍 Evelyn - متعدد اللغات",    lang: "en-US", category: "multilingual" },
+  { id: "en-US-LewisMultilingualNeural",       name: "🌍 Lewis - متعدد اللغات",     lang: "en-US", category: "multilingual" },
+  { id: "en-US-LolaMultilingualNeural",        name: "🌍 Lola - متعدد اللغات",      lang: "en-US", category: "multilingual" },
+  { id: "en-US-NancyMultilingualNeural",       name: "🌍 Nancy - متعدد اللغات",     lang: "en-US", category: "multilingual" },
+  { id: "en-US-PhoebeMultilingualNeural",      name: "🌍 Phoebe - متعدد اللغات",    lang: "en-US", category: "multilingual" },
+  { id: "en-US-SamuelMultilingualNeural",      name: "🌍 Samuel - متعدد اللغات",    lang: "en-US", category: "multilingual" },
+  { id: "en-US-SteffanMultilingualNeural",     name: "🌍 Steffan - متعدد اللغات",   lang: "en-US", category: "multilingual" },
+  { id: "en-US-StephenMultilingualNeural",     name: "🌍 Stephen - متعدد اللغات",   lang: "en-US", category: "multilingual" },
+  { id: "en-US-EchoTurboMultilingualNeural",   name: "🌍 Echo Turbo - متعدد اللغات", lang: "en-US", category: "multilingual" },
+  { id: "en-US-FableTurboMultilingualNeural",  name: "🌍 Fable Turbo - متعدد اللغات", lang: "en-US", category: "multilingual" },
+  { id: "en-US-OnyxTurboMultilingualNeural",   name: "🌍 Onyx Turbo - متعدد اللغات", lang: "en-US", category: "multilingual" },
+  { id: "en-US-NovaTurboMultilingualNeural",   name: "🌍 Nova Turbo - متعدد اللغات", lang: "en-US", category: "multilingual" },
+  { id: "fr-FR-VivienneMultilingualNeural",    name: "🌍 Vivienne - متعدد اللغات",  lang: "fr-FR", category: "multilingual" },
+  { id: "fr-FR-RemyMultilingualNeural",        name: "🌍 Remy - متعدد اللغات",      lang: "fr-FR", category: "multilingual" },
+  { id: "de-DE-SeraphinaMultilingualNeural",   name: "🌍 Seraphina - متعدد اللغات", lang: "de-DE", category: "multilingual" },
+  { id: "de-DE-FlorianMultilingualNeural",     name: "🌍 Florian - متعدد اللغات",   lang: "de-DE", category: "multilingual" },
+  { id: "zh-CN-XiaoxiaoMultilingualNeural",    name: "🌍 Xiaoxiao - متعدد اللغات",  lang: "zh-CN", category: "multilingual" },
+  { id: "pt-BR-ThalitaMultilingualNeural",     name: "🌍 Thalita - متعدد اللغات",   lang: "pt-BR", category: "multilingual" },
 ];

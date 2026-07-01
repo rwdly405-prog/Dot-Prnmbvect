@@ -15,7 +15,9 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
@@ -435,11 +437,11 @@ export default function Home() {
     }
   }, [applyAudioRateCompensation]);
 
-  // ── Seek video ± seconds and resync TTS audio ─────────────────────────
-  const seekBoth = useCallback((deltaSec: number) => {
+  // ── Jump to absolute video time and resync TTS audio ─────────────────
+  // Used by: seekBoth (±10s buttons), startTranslation (play button), startTime input
+  const jumpToTime = useCallback((targetSeconds: number) => {
     if (!ytRef.current) return;
-    const currentVideoTime = ytRef.current.getCurrentTime() ?? 0;
-    const newVideoTime = Math.max(0, currentVideoTime + deltaSec);
+    const newVideoTime = Math.max(0, targetSeconds);
     ytRef.current.seekTo(newVideoTime, true);
 
     const currentSeg = playingSegRef.current;
@@ -464,6 +466,13 @@ export default function Home() {
       standbyReadyRef.current = false;
     }
   }, []);
+
+  // ── Seek video ± seconds using jumpToTime ───────────────────────────────
+  const seekBoth = useCallback((deltaSec: number) => {
+    if (!ytRef.current) return;
+    const currentVideoTime = ytRef.current.getCurrentTime() ?? 0;
+    jumpToTime(currentVideoTime + deltaSec);
+  }, [jumpToTime]);
 
   // ── Manual sync adjustment ─────────────────────────────────────────────
   const adjustSync = useCallback((delta: number) => {
@@ -705,9 +714,10 @@ export default function Home() {
     else if (parts.length === 2) startSec = parts[0] * 60 + parts[1];
     else if (parts.length === 1) startSec = parts[0];
 
-    if (startSec > 0) {
-      ytRef.current.seekTo(startSec, true);
-    }
+    // Seek to start position: use the input field time, or the player's current position
+    // so translation begins from wherever the user scrubbed to in the video
+    const effectiveStart = startSec > 0 ? startSec : (ytRef.current.getCurrentTime() ?? 0);
+    jumpToTime(effectiveStart);
 
     stopRequestedRef.current = false; isRunningRef.current = true; waitingRef.current = false;
     setIsRunning(true); setHasStarted(true); setIsWaitingForProcess(false);
@@ -808,7 +818,7 @@ export default function Home() {
       isRunningRef.current = false; setIsRunning(false); setIsWaitingForProcess(false); waitingRef.current = false;
     };
     runLoop();
-  }, [isValid, selectedVoice, url, duration, syncJobs, startSegJob, playAudioForSeg, preloadNextIntoStandby, syncAudioToVideo]);
+  }, [isValid, selectedVoice, url, duration, syncJobs, startSegJob, playAudioForSeg, preloadNextIntoStandby, syncAudioToVideo, jumpToTime]);
 
   const stopTranslation = useCallback(() => {
     stopRequestedRef.current = true; isRunningRef.current = false; waitingRef.current = false;
@@ -960,9 +970,31 @@ export default function Home() {
                   <SelectValue placeholder="اختر الصوت..." />
                 </SelectTrigger>
                 <SelectContent className="bg-slate-800 border-slate-700">
-                  {modelsData?.voices?.map((v: { id: string; name: string }) => (
-                    <SelectItem key={v.id} value={v.id} className="text-slate-100 focus:bg-slate-700">{v.name}</SelectItem>
-                  ))}
+                  {(() => {
+                    const voices = modelsData?.voices ?? [];
+                    const arabic = voices.filter((v: { id: string; name: string; category?: string }) => (v as any).category === 'arabic' || v.id.startsWith('ar-'));
+                    const multi  = voices.filter((v: { id: string; name: string; category?: string }) => !((v as any).category === 'arabic' || v.id.startsWith('ar-')));
+                    return (
+                      <>
+                        {arabic.length > 0 && (
+                          <SelectGroup>
+                            <SelectLabel className="text-slate-500 text-xs px-2 py-1">أصوات عربية أصلية</SelectLabel>
+                            {arabic.map((v: { id: string; name: string }) => (
+                              <SelectItem key={v.id} value={v.id} className="text-slate-100 focus:bg-slate-700">{v.name}</SelectItem>
+                            ))}
+                          </SelectGroup>
+                        )}
+                        {multi.length > 0 && (
+                          <SelectGroup>
+                            <SelectLabel className="text-slate-500 text-xs px-2 py-1">أصوات متعددة اللغات</SelectLabel>
+                            {multi.map((v: { id: string; name: string }) => (
+                              <SelectItem key={v.id} value={v.id} className="text-slate-100 focus:bg-slate-700">{v.name}</SelectItem>
+                            ))}
+                          </SelectGroup>
+                        )}
+                      </>
+                    );
+                  })()}
                 </SelectContent>
               </Select>
             </div>
@@ -1145,26 +1177,26 @@ export default function Home() {
                     إعادة
                   </Button>
 
-                  {/* ← 0.5s — تأخير الصوت (يتراجع للخلف) */}
+                  {/* ← 0.1s — تأخير الصوت (يتراجع للخلف) */}
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => adjustSync(-0.5)}
+                    onClick={() => adjustSync(-0.1)}
                     className="border-slate-700 bg-slate-800/50 text-sky-300 hover:bg-slate-700 hover:text-sky-200 font-mono text-xs h-8"
-                    title="تأخير الصوت 0.5 ثانية"
+                    title="تأخير الصوت 0.1 ثانية"
                   >
-                    ← 0.5s
+                    ← 0.1s
                   </Button>
 
-                  {/* 0.5s → — تقديم الصوت (يتقدم للأمام) */}
+                  {/* 0.1s → — تقديم الصوت (يتقدم للأمام) */}
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => adjustSync(+0.5)}
+                    onClick={() => adjustSync(+0.1)}
                     className="border-slate-700 bg-slate-800/50 text-amber-300 hover:bg-slate-700 hover:text-amber-200 font-mono text-xs h-8"
-                    title="تقديم الصوت 0.5 ثانية"
+                    title="تقديم الصوت 0.1 ثانية"
                   >
-                    0.5s →
+                    0.1s →
                   </Button>
 
                   {/* Auto Sync */}
