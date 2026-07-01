@@ -289,17 +289,18 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
     // Strategy (using ACTUAL speech duration from Whisper, not full segment):
     //   1. requiredSpeed = naturalDuration / speechDuration
     //        → how fast TTS must run to match original speech timing
-    //   2. ttsSpeed = clamp(requiredSpeed, MIN_ATEMPO=1.0, MAX_ATEMPO=1.7)
-    //        → cap at 1.7× to keep Arabic speech natural
+    //   2. ttsSpeed = clamp(requiredSpeed, MIN_ATEMPO=0.85, MAX_ATEMPO=2.2)
+    //        → slow to 0.85× when Arabic is short (fills silence instead of speeding video)
+    //        → cap at 2.2× when Arabic is long (Arabic is typically 1.5-2× longer than English)
     //   3. adjustedDuration = naturalDuration / ttsSpeed
     //        → actual audio file length after speed adjustment
     //   4. videoSlowdown = speechDuration / adjustedDuration
-    //        → < 1.0 when translation too long (video slows proportionally)
-    //        → = 1.0 when requiredSpeed ≤ 1.7 (no video adjustment needed)
+    //        → < 1.0 when translation too long even at 2.2× (video slows proportionally)
+    //        → = 1.0 when requiredSpeed ≤ 2.2 (no video adjustment needed)
     //
     // Frontend rawRate = speechDuration / audio.duration = 1/videoSlowdown
-    //   → video plays at 1.0× when requiredSpeed ≤ 1.7  ✓
-    //   → video slows proportionally when requiredSpeed > 1.7  ✓
+    //   → video plays at 1.0× when requiredSpeed ≤ 2.2  ✓
+    //   → video slows proportionally when requiredSpeed > 2.2  ✓
     //
     const naturalDuration  = await getAudioDuration(naturalPath);
     const requiredSpeed    = naturalDuration / speechDuration;
@@ -323,7 +324,9 @@ export async function processVideoSegment(options: ProcessOptions): Promise<void
     updateJob(jobId, { progress: "⚙️ ضبط سرعة الصوت الذكية..." });
 
     // ── Step 6: Apply atempo via ffmpeg ───────────────────────────────────
-    if (ttsSpeed > 1.02) {
+    // Apply speed adjustment when rate differs from 1.0 by more than 2% in EITHER direction.
+    // This covers both speeding up (>1.02) AND slowing down (<0.98) for MIN_ATEMPO=0.85.
+    if (Math.abs(ttsSpeed - 1.0) > 0.02) {
       await applyAtempo(naturalPath, audioOutputPath, ttsSpeed);
     } else {
       await copyFile(naturalPath, audioOutputPath);

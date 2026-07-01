@@ -1442,7 +1442,7 @@ export default function Home() {
         </Card>
 
         <p className="text-center text-xs text-slate-600 pb-4">
-          yt-dlp → Whisper (base) → Gemini AI → Edge TTS — سرعة ذكية حتى 1.7×
+          yt-dlp → Whisper (base) → Gemini AI → Edge TTS — سرعة ذكية حتى 2.2×
         </p>
       </div>
     </div>

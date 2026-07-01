@@ -209,59 +209,38 @@ async def handle_translate(request: web.Request) -> web.Response:
         data = await request.json()
         text = (data.get("text") or "").strip()
         context = (data.get("context") or "").strip()
-        video_url = (data.get("videoUrl") or "").strip()
         start_time = int(data.get("startTime") or 0)
         if not text:
             return web.json_response({"error": "النص فارغ"}, status=400)
 
-        client = await get_client()
-
-        # Build HH:MM:SS timeframe string from startTime (seconds)
+        # Build HH:MM:SS start time string
         h = start_time // 3600
         m = (start_time % 3600) // 60
         s = start_time % 60
-        timeframe = f"{h:02d}:{m:02d}:{s:02d}"
+        start_time_str = f"{h:02d}:{m:02d}:{s:02d}"
 
-        context_block = ""
-        if context:
-            context_block = (
-                "PREVIOUS SEGMENT (for context continuity — do NOT retranslate it):\n"
-                f"{context}\n\n"
-            )
-
-        video_block = ""
-        if video_url:
-            video_block = (
-                f"[VIDEO URL: {video_url}]\n"
-                f"[REQUIRED TIMEFRAME: {timeframe}]\n\n"
-            )
+        context_block = (
+            "[PREVIOUS CONTEXT] (For continuity only, DO NOT translate):\n"
+            f"{context if context else '(none)'}\n\n"
+        )
 
         prompt = (
-            "You are a strict Arabic dubbing subtitle engine. Your ONLY output is a ```text code block.\n\n"
-            "═══ OUTPUT FORMAT (NON-NEGOTIABLE) ═══\n"
-            "- Wrap ALL output in exactly one ```text ... ``` code block.\n"
-            "- Every line = one timestamp + max 6 Arabic words (for display width only).\n"
-            f"- Start at {timeframe}. Each successive timestamp adds 2-4 seconds.\n"
-            "- Example of correct output:\n"
-            "```text\n"
-            f"[{timeframe}] مرحباً بكم في البرنامج\n"
-            f"[{timeframe[:6]}{(int(timeframe[6:8])+3):02d}] نتحدث اليوم عن موضوع\n"
-            f"[{timeframe[:6]}{(int(timeframe[6:8])+6):02d}] مهم جداً وهو الذكاء\n"
-            f"[{timeframe[:6]}{(int(timeframe[6:8])+9):02d}] الاصطناعي وتطبيقاته الحديثة\n"
-            "```\n\n"
-            "═══ TRANSLATION RULES ═══\n"
-            "1. TRANSLATE EVERY SINGLE WORD — never skip, condense, summarize, or omit anything.\n"
-            "2. The 6-word limit is for display width ONLY — use as many lines as needed for full content.\n"
-            "3. For a 60-second segment produce 15-25 timestamp lines (one line every 2-4 seconds).\n"
-            "4. Timestamps must be real seconds from the video. Space them evenly across ALL spoken content.\n"
-            "5. Translate names phonetically: John→جون, YouTube→يوتيوب, AI→ذكاء اصطناعي.\n"
-            "6. Keep filler words and natural speech patterns — translate 'uh', 'um', 'well', 'so' as آه، حسناً، إذن.\n"
-            "7. Fix broken/noisy transcription — reconstruct intended meaning from context.\n"
-            "8. Sound natural in Arabic dubbing — not robotic or overly formal.\n"
-            "9. Preserve emotion: excitement, urgency, humor, sarcasm.\n"
-            "10. No output outside the ```text block — no notes, no explanations.\n\n"
+            "ROLE: Expert Subtitle Localizer & Audio Restorer.\n"
+            "TASK: Translate broken/noisy auto-captions into fluent, dramatic Arabic subtitles.\n\n"
+            "STRICT CONSTRAINTS (MUST FOLLOW):\n"
+            "1. FORMAT: Output ONLY a single Markdown block (```text ... ```). NO introductory text, NO explanations, NO notes.\n"
+            "2. TIMESTAMPS: Start at the provided [START_TIME]. Increment EXACTLY +1 second per line. "
+            "Format MUST be: `[HH:MM:SS] Arabic text`. One phrase per line. Max 6 Arabic words per line.\n"
+            "3. LANGUAGE & TONE: Use Modern Standard Arabic, but CASUAL, NATURAL, and DRAMATIC. "
+            "Absolutely NO robotic, wooden, or overly formal archaic words. "
+            "Use epic phrasing for techniques/fights, but natural, fierce, everyday phrasing for dialogue and trash-talk.\n"
+            "4. FIX ERRORS: Smartly repair STT (Speech-to-Text) auto-caption typos using context "
+            "(e.g., if you see \"sword she\" in a fight, it means \"sword qi\"). Remove filler noise (uh, um).\n"
+            "5. LOCALIZATION: Arabize names naturally (John -> جون). "
+            "Convert ALL numbers and symbols into spoken Arabic words (50% -> خمسون بالمئة) for dubbing compatibility.\n\n"
+            f"[START_TIME]: {start_time_str}\n\n"
             f"{context_block}"
-            f"INPUT TEXT TO TRANSLATE:\n{text}\n\n"
+            f"[INPUT TO TRANSLATE]:\n{text}\n\n"
             "OUTPUT (```text block ONLY):"
         )
 
